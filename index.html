@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111827" />
+    <meta name="description" content="Janakpur: Ride to Janaki Mandir — a 3D bicycle game set in Janakpur, Madhesh." />
+    <title>Janakpur — Ride to Janaki Mandir</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="scene" aria-label="3D game scene"></div>
+
+      <!-- Start screen -->
+      <section id="start-screen" class="screen">
+        <div class="screen-inner">
+          <p class="eyebrow">JANAKPUR · MADHESH · NEPAL</p>
+          <h1 class="title">JANAKPUR</h1>
+          <p class="tagline">Ride to Janaki Mandir</p>
+
+          <nav class="menu" aria-label="Main menu">
+            <button id="btn-start" class="btn btn-primary" type="button" disabled>Start Ride</button>
+            <button id="btn-how" class="btn" type="button" aria-expanded="false">How to Play</button>
+          </nav>
+
+          <div id="how-panel" class="how-panel" hidden>
+            <h2>How to Play</h2>
+            <p>You ride your bicycle down the road to Janaki Mandir.</p>
+            <ul>
+              <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd>: turn the bike left and right.</li>
+              <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd>: speed up and slow down. Hold <kbd>S</kbd> to back the bike up.</li>
+              <li>You can ride anywhere. Go on the roads, across open ground, or into the temple courtyards.</li>
+              <li>Drag the scene to look around. Use the mouse wheel or a two-finger pinch to zoom. Double-click to look behind the bike again.</li>
+              <li>Press <kbd>Esc</kbd> or <kbd>Pause</kbd> to return to this screen.</li>
+              <li>On a phone or tablet: <kbd>◀</kbd> <kbd>▶</kbd> turn the bike, <kbd>−</kbd> <kbd>+</kbd> slow down and speed up. Drag the scene to look around, and pinch to zoom.</li>
+            </ul>
+          </div>
+
+          <p id="load-status" class="status" role="status">Loading Janakpur…</p>
+        </div>
+        <p class="credit">
+          Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL)
+          · Textures and sky © <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a> (CC0)
+          · Reference photos: Wikimedia Commons (CC BY-SA 4.0)
+          · Cyclist &amp; bicycle by <a href="https://polyfork.dev" target="_blank" rel="noopener">Polyfork</a> (CC BY 4.0)
+        </p>
+      </section>
+
+      <!-- In-game HUD -->
+      <div id="hud" class="hud" hidden>
+        <div class="hud-group">
+          <div class="hud-pill">
+            <span class="hud-label">DISTANCE</span>
+            <strong id="hud-distance">0 m</strong>
+          </div>
+          <div class="hud-pill">
+            <span class="hud-label">SPEED</span>
+            <strong id="hud-speed">0 km/h</strong>
+          </div>
+        </div>
+        <button id="btn-pause" class="btn btn-small" type="button">Pause</button>
+        <p id="look-hint" class="look-hint">Drag to look around · Pinch or scroll to zoom</p>
+
+        <!-- Touch controls (shown on touch screens and narrow screens) -->
+        <div id="touch-controls" class="touch-controls" aria-label="Touch controls">
+          <div class="touch-pad">
+            <button class="touch-btn" type="button" data-code="ArrowLeft" aria-label="Move left">◀</button>
+            <button class="touch-btn" type="button" data-code="ArrowRight" aria-label="Move right">▶</button>
+          </div>
+          <div class="touch-pad">
+            <button class="touch-btn" type="button" data-code="ArrowDown" aria-label="Slow down">−</button>
+            <button class="touch-btn" type="button" data-code="ArrowUp" aria-label="Speed up">+</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
