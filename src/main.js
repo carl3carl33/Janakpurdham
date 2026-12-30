@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { buildWorld } from './world.js';
 import './style.css';
 
 const MODEL_ROOT = '/models/janaki-mandir/';
@@ -12,16 +13,26 @@ const MAP_URL = '/data/janakpur-map.json';
 
 // --- Player tuning ---
 const RIDE_SPEED = 9; // starting speed, metres per second
-const MIN_SPEED = 0;
+const MIN_SPEED = -3.5; // negative speed backs the bike out of a corner
 const MAX_SPEED = 16;
 const ACCEL = 7; // m/s² when speeding up with W / ArrowUp
 const BRAKE = 11; // m/s² when slowing down with S / ArrowDown
-const LATERAL_SPEED = 5.5; // m/s across the road with A/D or ArrowLeft/ArrowRight
+const TURN_RATE = 2.2; // rad/s of steering at full speed with A/D or ArrowLeft/ArrowRight
 const MAX_LEAN = 0.3; // radians of lean while turning
-const RIDE_ROAD_WIDTH = 10; // Janki Road (tertiary) width in the map data
-const EDGE_MARGIN = 1.1; // keep the bike inside the road edges
-const LATERAL_LIMIT = RIDE_ROAD_WIDTH / 2 - EDGE_MARGIN;
+const RIDE_RADIUS = 0.75; // metres kept clear around walls and water when riding
+const WORLD_LIMIT = 900; // metres from the map origin the bike can reach
 const TITLE_S = 181; // metres along Janki Road where the cyclist waits on the start screen
+
+// --- Look-around camera (mouse drag, scroll wheel, one-finger drag and pinch on touch screens) ---
+const LOOK_YAW_SPEED = 0.0062; // radians per pixel dragged sideways
+const LOOK_PITCH_SPEED = 0.0042; // radians per pixel dragged up or down
+const LOOK_PITCH_MIN = -0.06;
+const LOOK_PITCH_MAX = 1.05;
+const LOOK_DIST_MIN = 5.0;
+const LOOK_DIST_MAX = 30;
+const LOOK_DEFAULT_PITCH = 0.2;
+const LOOK_DEFAULT_DIST = 12;
+const LOOK_RECENTER_DELAY = 2.6; // seconds without touch before the view drifts back behind the bike
 
 // Seating fit for the two Polyfork GLBs (measured from the files):
 // rider hips y=1.22 z=0.04, hands y=1.44 z=0.40 in the Ride pose; bike saddle top y=0.97 z=-0.26,
@@ -42,49 +53,54 @@ const hud = document.querySelector('#hud');
 const pauseBtn = document.querySelector('#btn-pause');
 const distanceEl = document.querySelector('#hud-distance');
 const speedEl = document.querySelector('#hud-speed');
+const lookHint = document.querySelector('#look-hint');
+let lookHintTimer = 0;
 
 // --- Renderer / scene ---
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0x9c6a55, 420, 1800);
 
-const camera = new THREE.PerspectiveCamera(46, 1, 0.2, 3500);
+const camera = new THREE.PerspectiveCamera(46, 1, 0.2, 7000);
 camera.position.set(110, 3, 44);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setClearColor(0x000000, 0);
 mount.appendChild(renderer.domElement);
 
 // --- Lights (key light follows the rider so shadows stay crisp along the whole road) ---
-scene.add(new THREE.HemisphereLight(0xdceaff, 0x6b5140, 1.7));
+scene.add(new THREE.HemisphereLight(0xc9ddff, 0x9a8669, 0.95));
 
-const keyLight = new THREE.DirectionalLight(0xffd7a6, 3.0);
-keyLight.position.set(45, 58, 85);
+// Low-angle golden sun: same compass bearing as the HDRI sun, lower in the sky so shadows run long.
+const keyLight = new THREE.DirectionalLight(0xffe8c8, 3.1);
+keyLight.position.set(72, 52, 46);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(2048, 2048);
 keyLight.shadow.camera.near = 1;
-keyLight.shadow.camera.far = 260;
-keyLight.shadow.camera.left = -75;
-keyLight.shadow.camera.right = 75;
-keyLight.shadow.camera.top = 65;
-keyLight.shadow.camera.bottom = -45;
-keyLight.shadow.bias = -0.0005;
+keyLight.shadow.camera.far = 360;
+keyLight.shadow.camera.left = -95;
+keyLight.shadow.camera.right = 95;
+keyLight.shadow.camera.top = 85;
+keyLight.shadow.camera.bottom = -65;
+keyLight.shadow.bias = -0.0004;
+keyLight.shadow.normalBias = 0.45;
 scene.add(keyLight);
 scene.add(keyLight.target);
-const KEY_LIGHT_OFFSET = new THREE.Vector3(45, 58, 85);
+// Low sun from the east-south-east (about 31° above the horizon), so long soft shadows cross the lane.
+const KEY_LIGHT_OFFSET = new THREE.Vector3(72, 52, 46);
 
-const fillLight = new THREE.DirectionalLight(0x9dbdff, 0.9);
+const fillLight = new THREE.DirectionalLight(0xa9c6ff, 0.35);
 fillLight.position.set(-40, 30, -35);
 scene.add(fillLight);
 
 // --- State ---
 let mode = 'title';
 let mapData = null;
+let world = null;
 let temple = null;
 let rider = null;
 let mixer = null;
@@ -94,9 +110,14 @@ let bikeWheelRear = null;
 let distance = 0;
 let speed = RIDE_SPEED; // current forward speed in m/s
 let lean = 0; // current lean angle in radians
-let lateral = 0; // metres from the road centreline
-let pathS = TITLE_S; // metres along the ride path
-let path = null; // { pts, cum, length }
+let bikeX = 0; // metres east of the map origin
+let bikeZ = 0; // metres south of the map origin
+let heading = 0; // radians; 0 faces +Z (south)
+let path = null; // { pts, cum, length } (used for the start pose on Janki Road)
+const look = { yaw: 0, pitch: LOOK_DEFAULT_PITCH, dist: LOOK_DEFAULT_DIST };
+let lastLookTime = -Infinity;
+let colliderCells = null;
+const colliderCellSize = 40;
 
 const clock = new THREE.Clock();
 const lerpTarget = { pos: new THREE.Vector3(), look: new THREE.Vector3() };
@@ -148,6 +169,76 @@ window.addEventListener('keyup', (event) => {
 });
 window.addEventListener('blur', clearPressed);
 
+// --- Look-around camera: drag the scene, pinch or scroll to zoom ---
+const canvas = renderer.domElement;
+const pointers = new Map();
+let pinchDistance = 0;
+
+function clampLook() {
+  look.pitch = THREE.MathUtils.clamp(look.pitch, LOOK_PITCH_MIN, LOOK_PITCH_MAX);
+  look.dist = THREE.MathUtils.clamp(look.dist, LOOK_DIST_MIN, LOOK_DIST_MAX);
+  look.yaw = Math.atan2(Math.sin(look.yaw), Math.cos(look.yaw));
+}
+
+function resetLook() {
+  look.yaw = 0;
+  look.pitch = LOOK_DEFAULT_PITCH;
+  look.dist = LOOK_DEFAULT_DIST;
+  pointers.clear();
+  pinchDistance = 0;
+}
+
+canvas.addEventListener('pointerdown', (event) => {
+  if (mode !== 'playing') return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  try {
+    canvas.setPointerCapture(event.pointerId);
+  } catch {
+    // Pointer capture is not available for every input device.
+  }
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchDistance = Math.hypot(a.x - b.x, a.y - b.y);
+  }
+  lastLookTime = performance.now();
+});
+canvas.addEventListener('pointermove', (event) => {
+  const prev = pointers.get(event.pointerId);
+  if (!prev || mode !== 'playing') return;
+  const dx = event.clientX - prev.x;
+  const dy = event.clientY - prev.y;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (pointers.size === 1) {
+    look.yaw -= dx * LOOK_YAW_SPEED;
+    look.pitch += dy * LOOK_PITCH_SPEED;
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchDistance > 0 && d > 0) look.dist *= pinchDistance / d;
+    pinchDistance = d;
+  }
+  clampLook();
+  lastLookTime = performance.now();
+});
+const endPointer = (event) => {
+  pointers.delete(event.pointerId);
+  pinchDistance = 0;
+  lastLookTime = performance.now();
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('wheel', (event) => {
+  if (mode !== 'playing') return;
+  event.preventDefault();
+  look.dist += Math.sign(event.deltaY) * 1.2;
+  clampLook();
+  lastLookTime = performance.now();
+}, { passive: false });
+canvas.addEventListener('dblclick', () => {
+  resetLook();
+  lastLookTime = performance.now();
+});
+
 // --- Map data helpers ---
 function fetchMap() {
   return fetch(MAP_URL).then((res) => {
@@ -165,6 +256,93 @@ function setupPath(map) {
   path = { pts, cum, length: cum[cum.length - 1] };
 }
 
+// --- Free riding: the bike can go anywhere except through buildings, ponds, temples and the map edge ---
+const closeRing = (pts) => {
+  const ring = pts.map((p) => [p[0], p[1]]);
+  if (ring.length && (ring[0][0] !== ring.at(-1)[0] || ring[0][1] !== ring.at(-1)[1])) ring.push([ring[0][0], ring[0][1]]);
+  return ring;
+};
+const pointInRing = (x, z, ring) => {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const zi = ring[i][1];
+    const xj = ring[j][0];
+    const zj = ring[j][1];
+    if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+};
+const distToRing = (x, z, ring) => {
+  let best = Infinity;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const ax = ring[i][0];
+    const az = ring[i][1];
+    const bx = ring[i + 1][0];
+    const bz = ring[i + 1][1];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
+    const d = Math.hypot(x - (ax + dx * t), z - (az + dz * t));
+    if (d < best) best = d;
+  }
+  return best;
+};
+
+function buildColliders(map) {
+  const cells = new Map();
+  const addRing = (pts) => {
+    const ring = closeRing(pts);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of ring) {
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minZ) minZ = p[1];
+      if (p[1] > maxZ) maxZ = p[1];
+    }
+    const shape = { ring, minX, maxX, minZ, maxZ };
+    const cs = colliderCellSize;
+    for (let ix = Math.floor(minX / cs); ix <= Math.floor(maxX / cs); ix++) {
+      for (let iz = Math.floor(minZ / cs); iz <= Math.floor(maxZ / cs); iz++) {
+        const key = `${ix},${iz}`;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push(shape);
+      }
+    }
+  };
+  const addBox = (cx, cz, halfX, halfZ) =>
+    addRing([[cx - halfX, cz - halfZ], [cx + halfX, cz - halfZ], [cx + halfX, cz + halfZ], [cx - halfX, cz + halfZ]]);
+  for (const b of map.buildings || []) addRing(b.points);
+  for (const p of map.ponds || []) addRing(p.points);
+  // Temple buildings on their real sites.
+  addBox(-0.55, 2.95, 43, 31); // Janaki Mandir
+  addBox(-65.2, -62.95, 23, 23); // Vivah Mandap
+  addBox(140.4, 230.3, 14, 14); // Ram Mandir
+  addBox(239.2, 139.15, 13, 11); // Rajarshi Janak Mandir
+  addBox(-27.35, 306.85, 10, 8); // Hanuman Mandir
+  return cells;
+}
+
+function pointBlocked(x, z, margin) {
+  if (!colliderCells) return false;
+  if (Math.abs(x) > WORLD_LIMIT || Math.abs(z) > WORLD_LIMIT) return true;
+  const cs = colliderCellSize;
+  const cx = Math.floor(x / cs);
+  const cz = Math.floor(z / cs);
+  for (let ix = cx - 1; ix <= cx + 1; ix++) {
+    for (let iz = cz - 1; iz <= cz + 1; iz++) {
+      const list = colliderCells.get(`${ix},${iz}`);
+      if (!list) continue;
+      for (const c of list) {
+        if (x < c.minX - margin || x > c.maxX + margin || z < c.minZ - margin || z > c.maxZ + margin) continue;
+        if (pointInRing(x, z, c.ring) || distToRing(x, z, c.ring) < margin) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Sample the ride path at arc length s (metres). Returns position and unit tangent (+X east, +Z south). */
 function samplePath(s) {
   const total = path.length;
@@ -180,38 +358,27 @@ function samplePath(s) {
   return { x: a[0] + (b[0] - a[0]) * t, z: a[1] + (b[1] - a[1]) * t, dx, dz };
 }
 
-// --- Real map ground, roads and temple courtyard ---
-const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(3600, 3600),
-  new THREE.MeshStandardMaterial({ color: 0x3a473d, roughness: 1 })
-);
-ground.rotation.x = -Math.PI / 2;
-ground.position.y = -0.05;
-ground.receiveShadow = true;
-scene.add(ground);
-
-function buildRoads(map) {
-  const positions = [];
-  const normals = [];
-  const colors = [];
-  const indices = [];
-  const color = new THREE.Color();
-  let v = 0;
+// --- Real map roads (flat ribbons with PBR texture UVs in metres) ---
+function buildRoads(map, roadMaterials) {
+  const layers = {
+    road: { positions: [], normals: [], uvs: [], indices: [], base: 0, tile: 6.5 },
+    path: { positions: [], normals: [], uvs: [], indices: [], base: 0, tile: 2.6 },
+  };
 
   for (const road of map.roads) {
     const pts = road.points;
     const n = pts.length;
     if (n < 2) continue;
-    color.set(road.color);
     const half = road.width / 2;
     const isPath =
       road.cls === 'footway' || road.cls === 'path' || road.cls === 'cycleway' ||
       road.cls === 'pedestrian' || road.cls === 'steps';
-    const y = isPath ? 0.035 : road.cls === 'service' || road.cls === 'track' ? 0.045 : 0.055;
+    const G = isPath ? layers.path : layers.road;
+    const y = isPath ? 0.036 : road.cls === 'service' || road.cls === 'track' ? 0.046 : 0.056;
+    let cum = 0;
 
-    const left = [];
-    const right = [];
     for (let i = 0; i < n; i++) {
+      if (i > 0) cum += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
       let tx = 0;
       let tz = 0;
       if (i > 0) {
@@ -234,69 +401,41 @@ function buildRoads(map) {
       // Right side of travel direction (x east, z south): (-tz, tx).
       const rx = -tz;
       const rz = tx;
-      left.push([pts[i][0] - rx * half, pts[i][1] - rz * half]);
-      right.push([pts[i][0] + rx * half, pts[i][1] + rz * half]);
+      G.positions.push(
+        pts[i][0] - rx * half, y, pts[i][1] - rz * half,
+        pts[i][0] + rx * half, y, pts[i][1] + rz * half
+      );
+      G.normals.push(0, 1, 0, 0, 1, 0);
+      G.uvs.push(cum / G.tile, 0, cum / G.tile, road.width / G.tile);
     }
-
     for (let i = 0; i < n - 1; i++) {
-      const quad = [left[i], right[i], left[i + 1], right[i + 1]];
-      for (const p of quad) {
-        positions.push(p[0], y, p[1]);
-        normals.push(0, 1, 0);
-        colors.push(color.r, color.g, color.b);
-      }
-      indices.push(v, v + 1, v + 2, v + 2, v + 1, v + 3);
-      v += 4;
+      const a = G.base + i * 2;
+      G.indices.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
     }
+    G.base += n * 2;
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setIndex(indices);
-  const mesh = new THREE.Mesh(
-    geometry,
-    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide })
-  );
-  mesh.receiveShadow = true;
-  mesh.name = 'roads';
-  return mesh;
+  const group = new THREE.Group();
+  group.name = 'roads';
+  const addLayer = (G, material, name) => {
+    if (!G.indices.length) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(G.positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(G.normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(G.uvs, 2));
+    geometry.setIndex(G.indices);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = name;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+  addLayer(layers.road, roadMaterials.road, 'roads-asphalt');
+  addLayer(layers.path, roadMaterials.path, 'roads-paths');
+  return group;
 }
 
-function buildFlatPolygon(points, y, colorHex) {
-  const contour = points.map((p) => new THREE.Vector2(p[0], p[1]));
-  const faces = THREE.ShapeUtils.triangulateShape(contour, []);
-  // Make every triangle face up (+Y) so the double-sided material keeps the up normal.
-  for (const face of faces) {
-    const [a, b, c] = face.map((i) => points[i]);
-    const crossY = (b[1] - a[1]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[1] - a[1]);
-    if (crossY < 0) [face[1], face[2]] = [face[2], face[1]];
-  }
-  const positions = [];
-  const normals = [];
-  for (const p of points) {
-    positions.push(p[0], y, p[1]);
-    normals.push(0, 1, 0);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geometry.setIndex(faces.flat());
-  const mesh = new THREE.Mesh(
-    geometry,
-    new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.9, side: THREE.DoubleSide })
-  );
-  mesh.receiveShadow = true;
-  return mesh;
-}
-
-function buildMapLayers(map) {
-  scene.add(buildRoads(map));
-  // Janaki Mandir complex courtyard / plaza from the OSM boundary.
-  for (const poly of map.temple.complex) {
-    scene.add(buildFlatPolygon(poly, 0.02, 0xd6c9b1));
-  }
+function buildMapLayers(map, roadMaterials) {
+  scene.add(buildRoads(map, roadMaterials));
 }
 
 // --- Janaki Mandir (original OBJ, MTL and textures, placed on its real OSM footprint) ---
@@ -405,13 +544,9 @@ async function loadRider() {
 
 // --- Rider placement on the real road ---
 function placeRider(sway, deltaLean) {
-  const p = samplePath(pathS);
-  // Right vector for travel direction (dx, dz): (-dz, dx).
-  const rx = -p.dz;
-  const rz = p.dx;
-  rider.position.x = p.x + rx * lateral;
-  rider.position.z = p.z + rz * lateral;
-  rider.rotation.y = Math.atan2(p.dx, p.dz);
+  rider.position.x = bikeX;
+  rider.position.z = bikeZ;
+  rider.rotation.y = heading;
   rider.rotation.z = deltaLean + sway;
 
   keyLight.position.copy(rider.position).add(KEY_LIGHT_OFFSET);
@@ -452,18 +587,21 @@ const tmpPos = new THREE.Vector3();
 const tmpLook = new THREE.Vector3();
 function desiredCamera() {
   if (mode === 'playing' && rider) {
-    const p = samplePath(pathS);
-    const rx = -p.dz;
-    const rz = p.dx;
-    const riderX = p.x + rx * lateral;
-    const riderZ = p.z + rz * lateral;
-    // Chase camera behind the rider, slightly left of the road, looking ahead and 26° to the
-    // right so the temple side stays in view while the road ahead is still readable.
-    const theta = THREE.MathUtils.degToRad(26);
-    const fx = Math.cos(theta) * p.dx + Math.sin(theta) * rx;
-    const fz = Math.cos(theta) * p.dz + Math.sin(theta) * rz;
-    tmpPos.set(riderX - p.dx * 10.5 - rx * 2.2, 4.6, riderZ - p.dz * 10.5 - rz * 2.2);
-    tmpLook.set(riderX + fx * 14, 2.4, riderZ + fz * 14);
+    // Orbit camera: behind the bike by default, around the bike when the player drags.
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const rx = -fz;
+    const rz = fx;
+    const az = heading + THREE.MathUtils.degToRad(180) + look.yaw;
+    const cosP = Math.cos(look.pitch);
+    const sinP = Math.sin(look.pitch);
+    tmpPos.set(
+      bikeX + Math.sin(az) * cosP * look.dist - rx * 1.8,
+      1.5 + sinP * look.dist,
+      bikeZ + Math.cos(az) * cosP * look.dist - rz * 1.8
+    );
+    const lead = 3.2 * Math.max(0, Math.cos(look.yaw));
+    tmpLook.set(bikeX + fx * lead, 2.2, bikeZ + fz * lead);
     lerpTarget.pos.copy(tmpPos);
     lerpTarget.look.copy(tmpLook);
   } else {
@@ -480,8 +618,11 @@ function resetRide() {
   distance = 0;
   speed = RIDE_SPEED;
   lean = 0;
-  lateral = 0;
-  pathS = TITLE_S;
+  const p = samplePath(TITLE_S);
+  bikeX = p.x;
+  bikeZ = p.z;
+  heading = Math.atan2(p.dx, p.dz);
+  resetLook();
   clearPressed();
   if (rider) placeRider(0, 0);
   if (rideAction) rideAction.timeScale = 0.85;
@@ -491,8 +632,14 @@ function startGame() {
   if (!temple || !rider || !path) return;
   mode = 'playing';
   resetRide();
+  lastLookTime = performance.now();
   startScreen.classList.add('hidden');
   hud.hidden = false;
+  if (lookHint) {
+    lookHint.classList.remove('fade');
+    window.clearTimeout(lookHintTimer);
+    lookHintTimer = window.setTimeout(() => lookHint.classList.add('fade'), 7000);
+  }
   updateHud();
 }
 
@@ -546,21 +693,42 @@ function animate() {
     if (anyPressed(SLOWER_KEYS)) speed -= BRAKE * delta;
     speed = THREE.MathUtils.clamp(speed, MIN_SPEED, MAX_SPEED);
 
-    // Steering: A / ArrowLeft and D / ArrowRight move across the real road width.
+    // Steering: A / ArrowLeft turns left, D / ArrowRight turns right. The bike turns more at speed,
+    // and it can still turn slowly when stopped so the rider can never get stuck.
     let steer = 0;
     if (anyPressed(LEFT_KEYS)) steer -= 1;
     if (anyPressed(RIGHT_KEYS)) steer += 1;
-    lateral = THREE.MathUtils.clamp(lateral + steer * LATERAL_SPEED * delta, -LATERAL_LIMIT, LATERAL_LIMIT);
+    const steerGrip = THREE.MathUtils.clamp(0.3 + Math.abs(speed) / 6, 0.3, 1);
+    heading -= steer * TURN_RATE * steerGrip * delta;
+    if (heading > Math.PI) heading -= Math.PI * 2;
+    else if (heading < -Math.PI) heading += Math.PI * 2;
 
     // Lean into the turn, smoothed, with a small pedalling sway on top.
-    const targetLean = steer * MAX_LEAN;
+    const targetLean = steer * MAX_LEAN * THREE.MathUtils.clamp(Math.abs(speed) / 4.5, 0.15, 1);
     lean += (targetLean - lean) * (1 - Math.exp(-delta * 8));
-    const sway = Math.sin(clock.elapsedTime * 4.2) * 0.018 * Math.min(speed / RIDE_SPEED, 1);
+    const sway = Math.sin(clock.elapsedTime * 4.2) * 0.018 * Math.min(Math.abs(speed) / RIDE_SPEED, 1);
 
-    // Advance along Janki Road and loop around the route.
-    pathS += speed * delta;
-    if (pathS > path.length) pathS -= path.length;
-    distance += speed * delta;
+    // Move along the bike heading, on the road or across open ground.
+    const fx = Math.sin(heading);
+    const fz = Math.cos(heading);
+    const step = speed * delta;
+    const nx = bikeX + fx * step;
+    const nz = bikeZ + fz * step;
+    if (!pointBlocked(nx, nz, RIDE_RADIUS)) {
+      distance += step;
+      bikeX = nx;
+      bikeZ = nz;
+    } else if (!pointBlocked(nx, bikeZ, RIDE_RADIUS)) {
+      distance += Math.abs(nx - bikeX);
+      bikeX = nx;
+      speed *= 0.55;
+    } else if (!pointBlocked(bikeX, nz, RIDE_RADIUS)) {
+      distance += Math.abs(nz - bikeZ);
+      bikeZ = nz;
+      speed *= 0.55;
+    } else {
+      speed = 0;
+    }
 
     placeRider(sway, lean);
 
@@ -569,9 +737,16 @@ function animate() {
     if (bikeWheelFront) bikeWheelFront.rotation.x += spin;
     if (bikeWheelRear) bikeWheelRear.rotation.x += spin;
 
-    // Pedal faster when riding faster, and stop pedalling when stopped.
+    // Pedal faster when riding faster, and turn the pedals backwards when backing up.
     if (rideAction) {
-      rideAction.timeScale = THREE.MathUtils.clamp(speed / RIDE_SPEED, 0, 1.8);
+      rideAction.timeScale = THREE.MathUtils.clamp(speed / RIDE_SPEED, -0.6, 1.8);
+    }
+
+    // Let the view drift back behind the bike when the player stops dragging while riding.
+    if (pointers.size === 0 && Math.abs(speed) > 1.5 && performance.now() - lastLookTime > LOOK_RECENTER_DELAY * 1000) {
+      const k = 1 - Math.exp(-delta * 1.1);
+      look.yaw *= 1 - k;
+      look.pitch += (LOOK_DEFAULT_PITCH - look.pitch) * k * 0.5;
     }
 
     if (clock.elapsedTime - lastHudTick > 0.1) {
@@ -582,6 +757,8 @@ function animate() {
     const sway = Math.sin(clock.elapsedTime * 3.0) * 0.012;
     placeRider(sway, 0);
   }
+
+  if (world) world.update(delta, clock.elapsedTime);
 
   desiredCamera();
   const smooth = 1 - Math.exp(-delta * (mode === 'playing' ? 3.2 : 2.2));
@@ -599,7 +776,9 @@ async function boot() {
   try {
     mapData = await fetchMap();
     setupPath(mapData);
-    buildMapLayers(mapData);
+    colliderCells = buildColliders(mapData);
+    world = await buildWorld({ scene, renderer, map: mapData, camera });
+    buildMapLayers(mapData, world.materials);
     setupTitleCamera();
     await Promise.all([loadTemple(mapData), loadRider()]);
     resetRide();

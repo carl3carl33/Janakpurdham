@@ -27,10 +27,12 @@
             <h2>How to Play</h2>
             <p>You ride your bicycle down the road to Janaki Mandir.</p>
             <ul>
-              <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd>: move left and right on the road.</li>
-              <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd>: speed up and slow down.</li>
+              <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd>: turn the bike left and right.</li>
+              <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>W</kbd> <kbd>S</kbd>: speed up and slow down. Hold <kbd>S</kbd> to back the bike up.</li>
+              <li>You can ride anywhere. Go on the roads, across open ground, or into the temple courtyards.</li>
+              <li>Drag the scene to look around. Use the mouse wheel or a two-finger pinch to zoom. Double-click to look behind the bike again.</li>
               <li>Press <kbd>Esc</kbd> or <kbd>Pause</kbd> to return to this screen.</li>
-              <li>On a phone or tablet, use the buttons on the screen: <kbd>◀</kbd> <kbd>▶</kbd> to move left and right, <kbd>−</kbd> <kbd>+</kbd> to slow down and speed up.</li>
+              <li>On a phone or tablet: <kbd>◀</kbd> <kbd>▶</kbd> turn the bike, <kbd>−</kbd> <kbd>+</kbd> slow down and speed up. Drag the scene to look around, and pinch to zoom.</li>
             </ul>
           </div>
 
@@ -38,6 +40,8 @@
         </div>
         <p class="credit">
           Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL)
+          · Textures and sky © <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a> (CC0)
+          · Reference photos: Wikimedia Commons (CC BY-SA 4.0)
           · Cyclist &amp; bicycle by <a href="https://polyfork.dev" target="_blank" rel="noopener">Polyfork</a> (CC BY 4.0)
         </p>
       </section>
@@ -55,6 +59,7 @@
           </div>
         </div>
         <button id="btn-pause" class="btn btn-small" type="button">Pause</button>
+        <p id="look-hint" class="look-hint">Drag to look around · Pinch or scroll to zoom</p>
 
         <!-- Touch controls (shown on touch screens and narrow screens) -->
         <div id="touch-controls" class="touch-controls" aria-label="Touch controls">

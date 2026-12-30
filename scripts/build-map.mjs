@@ -86,6 +86,7 @@ const ROAD_STYLE = {
 const RIDE_WAYS = [
   { id: 89406703, from: '-170,-236', to: '96,-23' }, // (-170,-236) -> ... -> (96,-23)
   { id: 1128223644 }, // (96,-23) -> ... -> (102,57)
+  { id: 206, from: '102.4,57.4' }, // Janki Road continues south-east to Station Road near Dhanush Sagar
 ];
 
 function buildRidePath(waysById) {
